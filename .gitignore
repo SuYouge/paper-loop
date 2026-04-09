@@ -1,0 +1,4 @@
+.venv
+.env
+resource
+__pycache__

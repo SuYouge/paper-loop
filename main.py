@@ -2,6 +2,7 @@ import gradio as gr
 from perception import DoclingPerceptionLayer, ImageReference
 from orchestrator import FlatOrchestrator
 from common import LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL
+from record_manager import get_recorder
 
 # ============== Gradio 界面层 ==============
 class PaperAnalysisUI:
@@ -10,6 +11,7 @@ class PaperAnalysisUI:
     def __init__(self):
         self.perception = DoclingPerceptionLayer()
         self.orchestrator = FlatOrchestrator(LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL)
+        self.recorder = get_recorder("./records")
 
     async def process_paper(self, pdf_file) -> tuple:
         """处理论文，返回报告和图片状态"""
@@ -35,6 +37,26 @@ class PaperAnalysisUI:
                 final_report_str = "⚠️ 分析已完成，但未能生成最终报告文本。请检查执行日志。"
                 if parse_result.get("errors"):
                     final_report_str += f"\n\n错误信息：\n" + "\n".join(parse_result["errors"])
+
+            # 3. 保存记录到本地
+            try:
+                from pathlib import Path
+                pdf_name = Path(pdf_file.name).name
+                record_path = self.recorder.save_analysis(
+                    pdf_name=pdf_name,
+                    paper_text=parse_result["full_text"],
+                    report=report,
+                    image_markdown=parse_result["image_markdown"],
+                    elements=parse_result.get("elements"),
+                    images=parse_result.get("images")
+                )
+                print(f"[Record] 分析记录已保存到: {record_path}")
+
+                # 在报告中添加记录路径信息
+                final_report_str += f"\n\n---\n\n📁 **分析记录已保存**: `{record_path}`"
+            except Exception as record_err:
+                print(f"[Record] 保存记录失败: {record_err}")
+
             return final_report_str, parse_result["image_markdown"]
 
         except Exception as e:
@@ -89,6 +111,15 @@ class PaperAnalysisUI:
                             output_report = gr.Markdown(label="分析结果")
                         with gr.TabItem("📷 图片索引"):
                             output_images = gr.Markdown(label="图片索引状态")
+                        with gr.TabItem("📁 历史记录"):
+                            refresh_btn = gr.Button("🔄 刷新记录列表", size="sm")
+                            records_output = gr.Markdown(label="分析记录总览")
+
+            # 刷新记录按钮事件
+            refresh_btn.click(
+                fn=lambda: self.recorder.get_record_summary(),
+                outputs=[records_output]
+            )
 
             analyze_btn.click(
                 fn=self.process_paper,

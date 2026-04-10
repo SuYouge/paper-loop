@@ -1,4 +1,6 @@
 .venv
 .env
+.DS_Store
 resource
 __pycache__
+records

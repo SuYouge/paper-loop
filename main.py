@@ -1,16 +1,13 @@
 import gradio as gr
-from fastapi import FastAPI, HTTPException, BackgroundTasks
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 from pathlib import Path
-import os
-import asyncio
 import uvicorn
 import shutil
 
-from perception import DoclingPerceptionLayer, ImageReference
+from perception import DoclingPerceptionLayer
 from orchestrator import FlatOrchestrator
 from common import LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL
 from record_manager import get_recorder
@@ -84,7 +81,9 @@ class PaperAnalysisService:
         # 2. Agent 分析
         report = await self.orchestrator.analyze(
             parse_result["full_text"],
-            parse_result["image_markdown"]
+            parse_result["image_markdown"],
+            tables=parse_result.get("tables"),
+            table_markdown=parse_result.get("table_markdown", "")
         )
 
         # 3. 保存记录
@@ -94,7 +93,9 @@ class PaperAnalysisService:
             report=report,
             image_markdown=parse_result["image_markdown"],
             elements=parse_result.get("elements"),
-            images=parse_result.get("images")
+            images=parse_result.get("images"),
+            tables=parse_result.get("tables"),
+            table_markdown=parse_result.get("table_markdown", "")
         )
 
         # 4. 如果指定了输出目录（Zotero 附件目录），复制关键文件过去
@@ -134,6 +135,7 @@ class PaperAnalysisService:
                 "domain_analysis": report.get("domain_analysis", {}),
                 "motivation_analysis": report.get("motivation_analysis", {}),
                 "method_analysis": report.get("method_analysis", {}),
+                "table_analysis": report.get("table_analysis", {}),
                 "innovation_evaluation": report.get("innovation_evaluation", {}),
                 "critical_evaluation": report.get("critical_evaluation", {}),
                 "final_report": report.get("final_report", ""),

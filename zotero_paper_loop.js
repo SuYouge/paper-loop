@@ -21,7 +21,17 @@ function showProgress(message, type = "info") {
 }
 
 function escapeHtml(text) {
-    if (!text) return "";
+    if (text === null || text === undefined) return "";
+
+    // 处理对象和数组
+    if (typeof text === 'object') {
+        try {
+            text = JSON.stringify(text);
+        } catch (e) {
+            text = String(text);
+        }
+    }
+
     return String(text)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -44,20 +54,112 @@ function formatReportToHTML(reportData, pdfName) {
         gray: "#64748b"
     };
 
-    const renderValue = (value) => {
-        if (Array.isArray(value)) {
-            if (value.length === 0) return '<span style="color:#cbd5e1; font-style:italic;">N/A</span>';
-            return `<ul style="margin: 5px 0; padding-left: 20px;">${value.map(item => `<li style="margin-bottom:4px;">${item}</li>`).join('')}</ul>`;
+    const renderValue = (value, depth = 0) => {
+        // 防止递归过深
+        if (depth > 5) {
+            return '<span style="color:#94a3b8; font-style:italic;">[数据过深]</span>';
         }
+
+        if (Array.isArray(value)) {
+            if (value.length === 0) return '<span style="color:#cbd5e1; font-style:italic;">空数组</span>';
+            return `<ul style="margin: 5px 0; padding-left: 20px;">${value.map(item => `<li style="margin-bottom:4px;">${renderValue(item, depth + 1)}</li>`).join('')}</ul>`;
+        }
+
         if (typeof value === 'object' && value !== null) {
-            return Object.entries(value).map(([subKey, subVal]) => `
+            // 检查是否为空对象
+            const entries = Object.entries(value);
+            if (entries.length === 0) {
+                return '<span style="color:#cbd5e1; font-style:italic;">空对象</span>';
+            }
+
+            // 对于深层嵌套的对象，使用更紧凑的显示方式
+            if (depth > 2) {
+                return entries.map(([key, val]) => `
+                    <div style="margin: 4px 0;">
+                        <span style="font-weight: 600; font-size: 0.85rem; color: #475569; margin-right: 8px;">${key}:</span>
+                        <span style="font-size: 0.95rem;">${renderValue(val, depth + 1)}</span>
+                    </div>
+                `).join('');
+            }
+
+            return entries.map(([key, val]) => `
                 <div style="margin-top: 8px; padding-left: 10px; border-left: 2px solid #e2e8f0;">
-                    <strong style="font-size: 0.85rem; color: #475569;">${subKey}:</strong>
-                    <div style="font-size: 0.95rem;">${renderValue(subVal)}</div>
+                    <strong style="font-size: 0.85rem; color: #475569;">${key}:</strong>
+                    <div style="font-size: 0.95rem; margin-top: 4px;">${renderValue(val, depth + 1)}</div>
                 </div>
             `).join('');
         }
-        return value || '<span style="color:#cbd5e1; font-style:italic;">未提供</span>';
+
+        // 处理字符串值，如果太长就截断
+        if (typeof value === 'string') {
+            if (value.length > 200) {
+                return `<span title="${escapeHtml(value)}">${escapeHtml(value.substring(0, 200))}...</span>`;
+            }
+            return escapeHtml(value);
+        }
+
+        // 处理数字、布尔值等
+        return escapeHtml(String(value)) || '<span style="color:#cbd5e1; font-style:italic;">未提供</span>';
+    };
+
+    /**
+     * 专门处理表格分析数据的渲染函数
+     */
+    const renderTableAnalysis = (tableData) => {
+        // 如果表格数据为空或不是对象，使用默认渲染
+        if (!tableData || typeof tableData !== 'object') {
+            return `<div style="padding: 20px; color: #64748b; font-style: italic;">表格分析数据不可用</div>`;
+        }
+
+        const entries = Object.entries(tableData);
+        if (entries.length === 0) {
+            return `<div style="padding: 20px; color: #64748b; font-style: italic;">表格分析数据为空</div>`;
+        }
+
+        // 针对表格分析的常见字段进行特殊处理
+        let html = '';
+
+        for (const [key, value] of entries) {
+            const displayKey = {
+                'table_type': '表格类型',
+                'key_data': '关键数据',
+                'role_in_paper': '在论文中的作用',
+                'summary': '总结',
+                'table_count': '表格数量',
+                'analysis': '分析结果'
+            }[key] || key;
+
+            html += `
+                <div style="background: #ffffff; padding: 15px; border-bottom: 1px solid #edf2f7;">
+                    <div style="font-weight: 600; font-size: 0.9rem; color: #475569; margin-bottom: 8px;">
+                        ${displayKey}
+                    </div>
+                    <div style="font-size: 1rem; color: #333333;">
+            `;
+
+            // 特殊处理不同类型的值
+            if (key === 'key_data' && Array.isArray(value)) {
+                // 关键数据通常是一个数组，可能包含多个数据点
+                html += `<ul style="margin: 5px 0; padding-left: 20px;">`;
+                for (const item of value) {
+                    html += `<li style="margin-bottom: 6px;">${renderValue(item)}</li>`;
+                }
+                html += `</ul>`;
+            } else if (key === 'table_type' && typeof value === 'string') {
+                // 表格类型，可能加个图标
+                const icon = value.includes('结果') ? '📊' :
+                            value.includes('对比') ? '⚖️' :
+                            value.includes('统计') ? '📈' : '📋';
+                html += `${icon} ${escapeHtml(value)}`;
+            } else {
+                // 默认渲染
+                html += renderValue(value);
+            }
+
+            html += `</div></div>`;
+        }
+
+        return html;
     };
 
     let sectionsHtml = '';
@@ -65,16 +167,21 @@ function formatReportToHTML(reportData, pdfName) {
         if (sectionName.endsWith('final_report') || sectionName.endsWith('execution_log')) continue;
 
         const cleanTitle = sectionName.replace(/:$/, '');
-        
+
         // 使用简单的块状布局代替 Grid
         let itemsHtml = '';
         if (typeof content === 'object' && content !== null) {
-            itemsHtml = Object.entries(content).map(([key, val]) => `
-                <div style="background: #ffffff; padding: 12px; border-bottom: 1px solid ${colors.border};">
-                    <div style="font-weight: 600; font-size: 0.85rem; color: ${colors.gray}; margin-bottom: 4px;">${key}</div>
-                    <div style="font-size: 1rem; color: ${colors.text};">${renderValue(val)}</div>
-                </div>
-            `).join('');
+            // 特殊处理表格分析部分
+            if (sectionName === 'table_analysis') {
+                itemsHtml = renderTableAnalysis(content);
+            } else {
+                itemsHtml = Object.entries(content).map(([key, val]) => `
+                    <div style="background: #ffffff; padding: 12px; border-bottom: 1px solid ${colors.border};">
+                        <div style="font-weight: 600; font-size: 0.85rem; color: ${colors.gray}; margin-bottom: 4px;">${key}</div>
+                        <div style="font-size: 1rem; color: ${colors.text};">${renderValue(val)}</div>
+                    </div>
+                `).join('');
+            }
         }
 
         sectionsHtml += `

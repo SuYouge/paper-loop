@@ -1,6 +1,6 @@
 from typing import Dict, List, Any, TypedDict, Annotated, Optional
 from prompt import PromptManager
-from perception import ImageReference
+from perception import ImageReference, TableReference
 import operator
 import time
 from datetime import datetime
@@ -24,6 +24,9 @@ class AnalysisState(TypedDict):
     paper_hash: str  # 用于 Context Cache
     elements: List[Dict]
     images: List[ImageReference]  # 带索引状态的图片列表
+    tables: List[TableReference]  # 表格引用列表
+    table_markdown: str  # 表格索引状态 Markdown 展示
+    table_analysis: Dict[str, Any]  # 表格分析结果
 
     # Layer 1: 信息提取 (Extractor)
     extraction: Dict[str, Any]
@@ -130,6 +133,10 @@ class FlatOrchestrator:
         res = await self._execute_task(state, "method", config)
         return {"method_analysis": res.get("data", {}), "execution_log": [{"node": "method", "status": "done"}]}
 
+    async def table_analyzer_node(self, state: AnalysisState, config: RunnableConfig):
+        res = await self._execute_task(state, "table", config)
+        return {"table_analysis": res.get("data", {}), "execution_log": [{"node": "table", "status": "done"}]}
+
     async def innovation_evaluator_node(self, state: AnalysisState, config: RunnableConfig):
         res = await self._execute_task(state, "innovation", config)
         return {"innovation_evaluation": res.get("data", {}), "execution_log": [{"node": "innovation", "status": "done"}]}
@@ -143,6 +150,9 @@ class FlatOrchestrator:
         report_instruction = self.prompt_manager.get_prompt("reporter")
         # 此处简化处理：直接拼接结果
         report = f"# 论文深度分析报告\n\n## 1. 基本信息\n{json.dumps(state['extraction'], indent=2, ensure_ascii=False)}"
+        # 添加表格分析
+        if state.get('table_analysis'):
+            report += f"\n\n## 表格分析\n{json.dumps(state['table_analysis'], indent=2, ensure_ascii=False)}"
         # ... 拼接其余部分 ...
         return {"final_report": report, "execution_log": [{"node": "reporter", "status": "completed"}]}
 
@@ -152,6 +162,7 @@ class FlatOrchestrator:
         workflow.add_node("domain_analyzer", self.domain_analyzer_node)
         workflow.add_node("motivation_analyzer", self.motivation_analyzer_node)
         workflow.add_node("method_analyzer", self.method_analyzer_node)
+        workflow.add_node("table_analyzer", self.table_analyzer_node)
         workflow.add_node("innovation_evaluator", self.innovation_evaluator_node)
         workflow.add_node("critical_evaluator", self.critical_evaluator_node)
         workflow.add_node("reporter", self.reporter_node)
@@ -160,25 +171,36 @@ class FlatOrchestrator:
         workflow.add_edge("extractor", "domain_analyzer")
         workflow.add_edge("extractor", "motivation_analyzer")
         workflow.add_edge("extractor", "method_analyzer")
+        workflow.add_edge("extractor", "table_analyzer")
         workflow.add_edge("domain_analyzer", "innovation_evaluator")
         workflow.add_edge("motivation_analyzer", "innovation_evaluator")
         workflow.add_edge("method_analyzer", "innovation_evaluator")
+        workflow.add_edge("table_analyzer", "innovation_evaluator")
         workflow.add_edge("domain_analyzer", "critical_evaluator")
         workflow.add_edge("motivation_analyzer", "critical_evaluator")
         workflow.add_edge("method_analyzer", "critical_evaluator")
+        workflow.add_edge("table_analyzer", "critical_evaluator")
         workflow.add_edge("innovation_evaluator", "reporter")
         workflow.add_edge("critical_evaluator", "reporter")
         workflow.add_edge("reporter", END)
 
         return workflow.compile(checkpointer=MemorySaver())
 
-    async def analyze(self, paper_text: str, image_md: str = ""):
+    async def analyze(self, paper_text: str, image_md: str = "", tables: List[TableReference] = None, table_markdown: str = ""):
         initial_state = {
             "paper_text": paper_text,
+            "paper_hash": "",  # 用于 Context Cache
+            "elements": [],
+            "images": [],
+            "tables": tables if tables is not None else [],
+            "table_markdown": table_markdown,
+            "table_analysis": {},
             "image_markdown": image_md,
             "extraction": {}, "domain_analysis": {}, "motivation_analysis": {}, "method_analysis": {},
             "innovation_evaluation": {}, "critical_evaluation": {}, "execution_log": [],
-            "errors": [], "final_report": None
+            "errors": [], "final_report": None,
+            "context_cache_id": None,
+            "trace_id": None
         }
         config = {
             "configurable": {"thread_id": f"thread_{int(time.time())}"},

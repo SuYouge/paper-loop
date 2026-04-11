@@ -42,7 +42,9 @@ class AnalysisRecorder:
                       report: Dict[str, Any],
                       image_markdown: str,
                       elements: Optional[list] = None,
-                      images: Optional[list] = None) -> str:
+                      images: Optional[list] = None,
+                      tables: Optional[list] = None,
+                      table_markdown: str = "") -> str:
         """
         保存一次完整的分析记录
 
@@ -53,6 +55,8 @@ class AnalysisRecorder:
             image_markdown: 图片索引状态的 markdown
             elements: 文档元素列表（可选）
             images: 图片引用列表（可选）
+            tables: 表格引用列表（可选）
+            table_markdown: 表格索引状态的 markdown（可选）
 
         Returns:
             保存的记录目录路径
@@ -85,13 +89,18 @@ class AnalysisRecorder:
             json.dump(serializable_report, f, ensure_ascii=False, indent=2)
 
         # 4. 保存对话记录（模拟对话流程）
-        conversation = self._build_conversation(pdf_name, paper_text, report, image_markdown)
+        conversation = self._build_conversation(pdf_name, paper_text, report, image_markdown, table_markdown)
         with open(session_dir / "conversation.md", "w", encoding="utf-8") as f:
             f.write(conversation)
 
         # 5. 保存图片索引状态
         with open(session_dir / "image_index.md", "w", encoding="utf-8") as f:
             f.write(image_markdown)
+
+        # 6. 保存表格索引状态
+        if table_markdown:
+            with open(session_dir / "table_index.md", "w", encoding="utf-8") as f:
+                f.write(table_markdown)
 
         # 6. 保存原始数据（如果提供）
         if elements:
@@ -103,6 +112,12 @@ class AnalysisRecorder:
             serializable_images = self._make_serializable({"images": images})
             with open(session_dir / "images.json", "w", encoding="utf-8") as f:
                 json.dump(serializable_images, f, ensure_ascii=False, indent=2)
+
+        # 8. 保存表格数据（如果提供）
+        if tables:
+            serializable_tables = self._make_serializable({"tables": tables})
+            with open(session_dir / "tables.json", "w", encoding="utf-8") as f:
+                json.dump(serializable_tables, f, ensure_ascii=False, indent=2)
 
         # 7. 创建/更新该 PDF 的索引文件
         self._update_index(record_dir, timestamp, metadata)
@@ -163,7 +178,8 @@ class AnalysisRecorder:
                            pdf_name: str,
                            paper_text: str,
                            report: Dict[str, Any],
-                           image_markdown: str) -> str:
+                           image_markdown: str,
+                           table_markdown: str = "") -> str:
         """构建对话记录 Markdown"""
 
         lines = [
@@ -313,6 +329,12 @@ class AnalysisRecorder:
             "## 图片索引状态",
             "",
             image_markdown,
+            "",
+            "---",
+            "",
+            "## 表格索引状态",
+            "",
+            table_markdown if table_markdown else "*无表格数据*",
             "",
             "---",
             "",

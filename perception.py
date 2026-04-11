@@ -3,7 +3,7 @@
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
-from docling_core.types.doc import PictureItem, TextItem
+from docling_core.types.doc import PictureItem, TextItem, TableItem
 import base64
 from enum import Enum
 from dataclasses import dataclass, field
@@ -35,6 +35,17 @@ class ImageReference:
     added_to_context_at: Optional[datetime] = None
 
 
+@dataclass
+class TableReference:
+    """表格引用信息"""
+    id: str
+    page: int
+    table_number: Optional[str] = None
+    content: Optional[str] = None  # 表格内容（Markdown/文本格式）
+    referenced_by: List[str] = field(default_factory=list)  # 引用此表格的文本ID
+    caption: Optional[str] = None
+
+
 # ============== Docling 感知层 + 图片索引 ==============
 class DoclingPerceptionLayer:
     """Docling 感知层 - 带图片索引状态跟踪"""
@@ -50,6 +61,7 @@ class DoclingPerceptionLayer:
         )
         self.doc = None
         self.images: List[ImageReference] = []
+        self.tables: List[TableReference] = []
 
     async def parse(self, pdf_path: str) -> Dict[str, Any]:
         """解析 PDF，提取文本和图片，建立索引"""
@@ -58,6 +70,7 @@ class DoclingPerceptionLayer:
 
         elements = []
         self.images = []
+        self.tables = []
 
         # 遍历文档元素
         for item, _level in self.doc.iterate_items():
@@ -78,12 +91,24 @@ class DoclingPerceptionLayer:
                     caption=None
                 )
                 self.images.append(img_ref)
+            elif isinstance(item, TableItem):
+                # 创建表格引用
+                table_ref = TableReference(
+                    id=f"table_{len(self.tables)}",
+                    page=item.prov[0].page_no if item.prov else 0,
+                    table_number=None,  # 后续推断
+                    content=item.export_to_markdown(doc=self.doc) if hasattr(item, 'export_to_markdown') else (item.text if hasattr(item, 'text') else str(item)),
+                    caption=None
+                )
+                self.tables.append(table_ref)
 
-        # 执行语义引用扫描，更新图片索引状态
-        await self._scan_image_references(elements)
+        # 执行语义引用扫描，更新图片和表格索引状态
+        await self._scan_references(elements)
 
         # 生成图片索引 Markdown
         image_markdown = self._generate_image_markdown()
+        # 生成表格索引 Markdown
+        table_markdown = self._generate_table_markdown()
 
         full_text = "\n".join([e["content"] for e in elements if e["type"] == "text"])
 
@@ -91,17 +116,20 @@ class DoclingPerceptionLayer:
             "full_text": full_text,
             "elements": elements,
             "images": self.images,
+            "tables": self.tables,
             "image_markdown": image_markdown,
+            "table_markdown": table_markdown,
             "page_count": len(self.doc.pages),
             "metadata": {
                 "char_count": len(full_text),
                 "text_blocks": len([e for e in elements if e["type"] == "text"]),
-                "image_count": len(self.images)
+                "image_count": len(self.images),
+                "table_count": len(self.tables)
             }
         }
 
-    async def _scan_image_references(self, elements: List[Dict]):
-        """扫描文本中的图片引用，更新图片状态"""
+    async def _scan_references(self, elements: List[Dict]):
+        """扫描文本中的图片和表格引用，更新状态"""
         import re
 
         # 引用模式
@@ -121,14 +149,22 @@ class DoclingPerceptionLayer:
                 for match in matches:
                     ref_num = match.group(1)
 
-                    # 查找对应的图片
-                    for img in self.images:
-                        if img.status == ImageIndexStatus.NOT_INDEXED:
-                            # 简单匹配：同页或相近页码
-                            if abs(img.page - elem["page"]) <= 2:
-                                img.figure_number = ref_num
-                                img.status = ImageIndexStatus.REFERENCED
-                                img.referenced_by.append(elem["id"])
+                    # 根据引用类型查找对应的图片或表格
+                    if ref_type == "figure":
+                        for img in self.images:
+                            if img.status == ImageIndexStatus.NOT_INDEXED:
+                                # 简单匹配：同页或相近页码
+                                if abs(img.page - elem["page"]) <= 2:
+                                    img.figure_number = ref_num
+                                    img.status = ImageIndexStatus.REFERENCED
+                                    img.referenced_by.append(elem["id"])
+                    elif ref_type == "table":
+                        for table in self.tables:
+                            if table.table_number is None:
+                                # 简单匹配：同页或相近页码
+                                if abs(table.page - elem["page"]) <= 2:
+                                    table.table_number = ref_num
+                                    table.referenced_by.append(elem["id"])
 
     def _generate_image_markdown(self) -> str:
         """生成图片索引状态的 Markdown 展示"""
@@ -165,6 +201,19 @@ class DoclingPerceptionLayer:
         lines.append(f"- 🔵 被引用: {sum(1 for i in self.images if i.status == ImageIndexStatus.REFERENCED)}")
         lines.append(f"- ⚪ 未索引: {sum(1 for i in self.images if i.status == ImageIndexStatus.NOT_INDEXED)}")
 
+        return "\n".join(lines)
+
+    def _generate_table_markdown(self) -> str:
+        """生成表格索引状态的 Markdown 展示"""
+        lines = ["### 📊 表格索引状态\n"]
+
+        for table in self.tables:
+            table_num = f" (表 {table.table_number})" if table.table_number else ""
+            lines.append(f"📋 **{table.id}** - 第{table.page}页{table_num}")
+            if table.referenced_by:
+                lines.append(f"   └─ 被 {len(table.referenced_by)} 处文本引用")
+
+        lines.append(f"\n**总计**: {len(self.tables)} 个表格")
         return "\n".join(lines)
 
     def get_image_for_context(self, img_id: str) -> Optional[Dict]:
